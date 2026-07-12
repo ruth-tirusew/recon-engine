@@ -1,0 +1,107 @@
+{
+  "generated_at": "2026-06-29T10:25:05.732657+00:00",
+  "canonical_batch_id": "2f0b3386-742f-4fd2-94f7-babb9eb741af",
+  "excluded_batch_id": "d4b43421-20c7-458e-a698-04b74d1e18f1",
+  "validation": {
+    "gl_rows": 36265,
+    "fin_rows": 28860,
+    "gl_unique_accounts": 6121,
+    "fin_unique_accounts": 8553,
+    "gl_accounts_not_in_fin": 44,
+    "gl_date_range": [
+      "2024-12-02",
+      "2026-06-22"
+    ],
+    "fin_date_range": [
+      "April 1, 2",
+      "September "
+    ]
+  },
+  "export_summary": {
+    "rows": 655,
+    "by_issue": {
+      "DAY_DRIFT": 1,
+      "MISSING_IN_FINERACT": 388,
+      "MISSING_IN_GL": 133,
+      "OVERPAYMENT": 128,
+      "UNASSOCIATED_GL_ACCOUNT": 5
+    },
+    "by_status": {
+      "OPEN": 655
+    },
+    "total_amount": "5748726.67",
+    "actionable_rows": 650,
+    "actionable_amount": "5748721.67"
+  },
+  "variance_summary": {
+    "rows": 537,
+    "by_status": {
+      "Underpaid in CBS": 212,
+      "Overpaid in CBS": 325
+    },
+    "net_variance": "-2316763.38",
+    "absolute_variance": "6556916.32",
+    "top_variances": [
+      {
+        "loan_id": "2,622",
+        "customer": "Tigisti Masfin Mesele",
+        "variance": "-97,200",
+        "status": "Overpaid in CBS"
+      },
+      {
+        "loan_id": "2,752",
+        "customer": "nuseyba seid mohammed",
+        "variance": "-81,975.2",
+        "status": "Overpaid in CBS"
+      },
+      {
+        "loan_id": "3,121",
+        "customer": "teyiba seid fentaw",
+        "variance": "-75,818.93",
+        "status": "Overpaid in CBS"
+      },
+      {
+        "loan_id": "6,140",
+        "customer": "Amal Emaj Ali",
+        "variance": "64,000",
+        "status": "Underpaid in CBS"
+      },
+      {
+        "loan_id": "6,403",
+        "customer": "asfaw seid asfaw",
+        "variance": "-63,700",
+        "status": "Overpaid in CBS"
+      },
+      {
+        "loan_id": "9,123",
+        "customer": "zeyba muzemil ali",
+        "variance": "62,400",
+        "status": "Underpaid in CBS"
+      },
+      {
+        "loan_id": "5,352",
+        "customer": "MHZZ TRADING PLC",
+        "variance": "-58,656",
+        "status": "Overpaid in CBS"
+      },
+      {
+        "loan_id": "7,988",
+        "customer": "Seada Hadru Beshir",
+        "variance": "-56,472.62",
+        "status": "Overpaid in CBS"
+      },
+      {
+        "loan_id": "6,181",
+        "customer": "teyiba seid fentaw",
+        "variance": "-56,256.56",
+        "status": "Overpaid in CBS"
+      },
+      {
+        "loan_id": "5,321",
+        "customer": "ZEWDIE ATALEL ABATE",
+        "variance": "56,184.3",
+        "status": "Underpaid in CBS"
+      }
+    ]
+  }
+}

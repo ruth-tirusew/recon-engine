@@ -1,0 +1,7 @@
+.env
+backend/data/
+frontend/node_modules/
+frontend/.svelte-kit/
+frontend/build/
+*.log
+.dev/

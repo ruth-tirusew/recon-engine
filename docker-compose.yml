@@ -1,0 +1,38 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: recon
+      POSTGRES_PASSWORD: recon
+      POSTGRES_DB: recon
+    ports:
+      - "5433:5432"
+    volumes:
+      - recon_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U recon -d recon"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build: ./backend
+    ports:
+      - "8080:8080"
+    environment:
+      DATABASE_URL: postgres://recon:recon@postgres:5432/recon?sslmode=disable
+      PORT: "8080"
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-change-me-to-32-byte-secret-key!!}
+      CORS_ORIGIN: http://localhost:5173
+      UPLOADS_DIR: ./data/uploads
+      EXPORTS_DIR: ./data/exports
+    volumes:
+      - ./backend/data/uploads:/app/data/uploads
+      - ./backend/data/exports:/app/data/exports
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  recon_pg_data:
