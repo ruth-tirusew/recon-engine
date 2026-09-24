@@ -111,8 +111,18 @@ func (s *Server) Router() http.Handler {
 		r.Get("/position/aging", s.agingReport)
 		r.Post("/position/snapshot", s.snapshotPosition)
 
+		r.Get("/mappings", s.listMappings)
+		r.Post("/mappings", s.createMapping)
+		r.Get("/mappings/schema", s.mappingSchema)
+		r.Get("/mappings/{id}", s.getMapping)
+		r.Put("/mappings/{id}", s.updateMapping)
+		r.Delete("/mappings/{id}", s.deleteMapping)
+
 		r.Get("/rules", s.listRules)
 		r.Post("/rules", s.createRule)
+		r.Get("/rules/schema", s.ruleSchema)
+		r.Put("/rules/{id}", s.updateRule)
+		r.Delete("/rules/{id}", s.deleteRule)
 		r.Get("/rules/{id}/preview", s.previewBulk)
 	})
 
@@ -292,12 +302,23 @@ func (s *Server) uploadBatch(w http.ResponseWriter, r *http.Request) {
 	finF, _ := os.Open(finPath)
 	defer finF.Close()
 
-	glResult, err := ingestion.ParseGL(batchID, glF)
+	glMapping, err := s.resolveUploadMapping(r.Context(), r, "gl_mapping_id", models.SourceGL)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	finMapping, err := s.resolveUploadMapping(r.Context(), r, "fineract_mapping_id", models.SourceFineract)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	glResult, err := ingestion.Parse(models.SourceGL, batchID, glF, glMapping)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	finResult, err := ingestion.ParseFineract(batchID, finF)
+	finResult, err := ingestion.Parse(models.SourceFineract, batchID, finF, finMapping)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -305,9 +326,15 @@ func (s *Server) uploadBatch(w http.ResponseWriter, r *http.Request) {
 
 	var ledgerResult *ingestion.ParseResult
 	var ledgerPath string
+	var ledgerMapping *models.ColumnMapping
 	ledgerFile, ledgerHeader, ledgerErr := r.FormFile("ledger_csv")
 	if ledgerErr == nil && s.cfg.EnableThreeWayRecon {
 		defer ledgerFile.Close()
+		ledgerMapping, err = s.resolveUploadMapping(r.Context(), r, "ledger_mapping_id", models.SourceLedger)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
 		ledgerPath = filepath.Join(s.cfg.UploadsDir, batchID.String()+"_ledger_"+ledgerHeader.Filename)
 		if err := saveUploadedFile(ledgerFile, ledgerPath); err != nil {
 			writeError(w, http.StatusInternalServerError, err)
@@ -318,7 +345,7 @@ func (s *Server) uploadBatch(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		ledgerResult, err = ingestion.ParseLedger(batchID, ledgerF)
+		ledgerResult, err = ingestion.Parse(models.SourceLedger, batchID, ledgerF, ledgerMapping)
 		ledgerF.Close()
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
@@ -371,6 +398,14 @@ func (s *Server) uploadBatch(w http.ResponseWriter, r *http.Request) {
 		ledgerRef = &ledgerPath
 	}
 	_ = s.store.UpdateBatchFiles(r.Context(), batchID, glPath, finPath, ledgerRef)
+	usedMappings := map[models.RowSource]*uuid.UUID{
+		models.SourceGL:       mappingID(glMapping),
+		models.SourceFineract: mappingID(finMapping),
+	}
+	if ledgerResult != nil {
+		usedMappings[models.SourceLedger] = mappingID(ledgerMapping)
+	}
+	_ = s.store.SetBatchMappings(r.Context(), batchID, usedMappings)
 	_ = s.store.UpdateBatchStatus(r.Context(), batchID, models.BatchValidated, nil)
 
 	resp := map[string]any{
@@ -616,12 +651,17 @@ func (s *Server) uploadLedgerBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ledgerMapping, err := s.resolveUploadMapping(r.Context(), r, "ledger_mapping_id", models.SourceLedger)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	ledgerF, err := os.Open(ledgerPath)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	ledgerResult, err := ingestion.ParseLedger(batchID, ledgerF)
+	ledgerResult, err := ingestion.Parse(models.SourceLedger, batchID, ledgerF, ledgerMapping)
 	ledgerF.Close()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -645,6 +685,7 @@ func (s *Server) uploadLedgerBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	_ = s.store.SetBatchMappings(r.Context(), batchID, map[models.RowSource]*uuid.UUID{models.SourceLedger: mappingID(ledgerMapping)})
 
 	cfg := recon.Config{DayDriftToleranceDays: 1, GLPostingLagThresholdHours: 48}
 	if batch.ConnectionProfileID != nil {
@@ -1159,8 +1200,9 @@ func (s *Server) createRule(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if rule.RequiresApproval || alwaysRequiresApprovalRule(rule.IssueType) {
-		rule.RequiresApproval = true
+	if err := rules.Validate(&rule); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
 	}
 	created, err := s.store.CreateAutomationRule(r.Context(), &rule)
 	if err != nil {
@@ -1170,18 +1212,56 @@ func (s *Server) createRule(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, created)
 }
 
-func alwaysRequiresApprovalRule(issueType string) bool {
-	switch issueType {
-	case models.IssueMissingInFineract, models.IssueMissingInGL, models.IssueDuplicateActiveLoan, models.IssueErroneousReopen:
-		return true
+func (s *Server) updateRule(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
 	}
-	return false
+	var rule models.AutomationRule
+	if err := json.NewDecoder(r.Body).Decode(&rule); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	rule.ID = id
+	if err := rules.Validate(&rule); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	updated, err := s.store.UpdateAutomationRule(r.Context(), &rule)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) deleteRule(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.store.DeleteAutomationRule(r.Context(), id); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) ruleSchema(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, rules.RuleSchema())
 }
 
 func (s *Server) previewBulk(w http.ResponseWriter, r *http.Request) {
-	preview, err := s.rulesEngine.PreviewBulk(r.Context(), chi.URLParam(r, "id"))
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	preview, err := s.rulesEngine.PreviewBulk(r.Context(), id)
+	if err != nil {
+		writeStoreError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, preview)

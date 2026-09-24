@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { api, readJsonResponse, type Batch, type ConnectionProfile } from '$lib/api';
+  import { api, readJsonResponse, type Batch, type ColumnMapping, type ConnectionProfile, type RowSource, type SourceSchema } from '$lib/api';
   import { isValidUUID } from '$lib/utils';
   import { getDefaultProfileId, setDefaultProfileId } from '$lib/profile-preference';
   import { Button } from '$lib/components/ui/button';
@@ -22,8 +22,26 @@
   let error = $state('');
   let validationErrors = $state<ValidationError[]>([]);
   let failedBatchId = $state('');
+  let mappings = $state<ColumnMapping[]>([]);
+  let schemas = $state<SourceSchema[]>([]);
+  // 'auto' = built-in header detection; otherwise a mapping id.
+  let glMappingId = $state('auto');
+  let finMappingId = $state('auto');
+
+  const mappingsFor = (source: RowSource) => mappings.filter((m) => m.source === source);
+  const defaultMappingId = (source: RowSource) => mappingsFor(source).find((m) => m.is_default)?.id ?? 'auto';
 
   onMount(async () => {
+    try {
+      [mappings, schemas] = await Promise.all([
+        api<ColumnMapping[]>('/api/v1/mappings'),
+        api<SourceSchema[]>('/api/v1/mappings/schema')
+      ]);
+      glMappingId = defaultMappingId('GL');
+      finMappingId = defaultMappingId('FINERACT');
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'Failed to load column mappings';
+    }
     try {
       profiles = (await api<ConnectionProfile[]>('/api/v1/profiles')) ?? [];
       const savedDefault = getDefaultProfileId();
@@ -66,6 +84,8 @@
       const form = new FormData();
       form.append('gl_csv', glFile[0]);
       form.append('fineract_csv', finFile[0]);
+      form.append('gl_mapping_id', glMappingId);
+      form.append('fineract_mapping_id', finMappingId);
       const res = await fetch(`/api/v1/batches/${batch.id}/upload`, { method: 'POST', body: form });
       const data = await readJsonResponse<{
         status?: string;
@@ -157,10 +177,12 @@
           <div class="space-y-2 rounded-lg border border-dashed p-4">
             <Label for="gl" class="flex items-center gap-2"><FileSpreadsheet class="size-4" /> GL Transaction CSV</Label>
             <Input id="gl" type="file" accept=".csv" bind:files={glFile} />
+            {@render mappingSelect('gl-mapping', 'GL')}
           </div>
           <div class="space-y-2 rounded-lg border border-dashed p-4">
             <Label for="fin" class="flex items-center gap-2"><FileSpreadsheet class="size-4" /> Fineract Transaction CSV</Label>
             <Input id="fin" type="file" accept=".csv" bind:files={finFile} />
+            {@render mappingSelect('fin-mapping', 'FINERACT')}
           </div>
         </div>
         <Button type="submit" disabled={loading} class="w-full sm:w-auto">
@@ -178,12 +200,38 @@
 
   <Card>
     <CardHeader>
-      <CardTitle>Expected Schemas</CardTitle>
+      <CardTitle>Expected Fields</CardTitle>
+      <CardDescription>
+        Files in another layout need a <a href="/mappings" class="underline">column mapping</a>. Required fields are in bold.
+      </CardDescription>
     </CardHeader>
     <CardContent class="space-y-2 text-sm text-muted-foreground">
-      <p><span class="font-medium text-foreground">GL:</span> entry_id, account_code, reference_id, amount, currency, posting_date, value_date, narration</p>
-      <p><span class="font-medium text-foreground">Fineract:</span> loan_id, client_id, total_payable, loan_disbursement_date, gl_account_mapping; optional: transaction_id, transaction_type, amount, transaction_date</p>
+      {#each schemas.filter((sc) => sc.source !== 'LEDGER') as sc}
+        <p>
+          <span class="font-medium text-foreground">{sc.label}:</span>
+          {#each sc.fields as f, i}<span class={f.required ? 'font-medium text-foreground' : ''}>{f.key}</span>{i < sc.fields.length - 1 ? ', ' : ''}{/each}
+        </p>
+      {/each}
       <p class="text-xs"><span class="font-medium text-foreground">amount</span> — one customer payment per transaction (omit when the loan has no repayments yet). <span class="font-medium text-foreground">total_payable</span> — full loan-cycle payable (same value on every row for a loan; must be consistent per loan_id).</p>
     </CardContent>
   </Card>
 </div>
+
+{#snippet mappingSelect(id: string, source: RowSource)}
+  {@const value = source === 'GL' ? glMappingId : finMappingId}
+  <Label for={id} class="text-xs text-muted-foreground">Column mapping</Label>
+  <select
+    {id}
+    {value}
+    onchange={(e) => {
+      if (source === 'GL') glMappingId = e.currentTarget.value;
+      else finMappingId = e.currentTarget.value;
+    }}
+    class="flex h-9 w-full rounded-sm border border-input bg-background px-3 py-1 text-sm"
+  >
+    <option value="auto">Auto-detect (built-in formats)</option>
+    {#each mappingsFor(source) as m}
+      <option value={m.id}>{m.name}{m.is_default ? ' (default)' : ''}</option>
+    {/each}
+  </select>
+{/snippet}

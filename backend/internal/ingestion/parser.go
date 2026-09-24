@@ -47,51 +47,39 @@ func glPostingDateFromRef(ref string) (time.Time, bool) {
 
 const accountCodeDigits = 13
 
-var (
-	glRequiredCols  = []string{"reference_id", "account_code", "amount", "posting_date"}
-	glOptionalCols  = []string{"entry_id", "currency", "value_date", "narration", "trn_code"}
-	finRequiredCols = []string{"loan_id", "client_id", "total_payable", "loan_disbursement_date", "gl_account_mapping"}
-	finOptionalCols = []string{"transaction_type", "transaction_id", "amount", "transaction_date", "reversed"}
-
-	glAliases = map[string]string{
-		"transaction ref no": "reference_id",
-		"transaction date":   "posting_date",
-		"debit account":      "account_code",
-		"amount":             "amount",
-		"currency":           "currency",
-		"trn code":           "trn_code",
-		"source file":        "entry_id",
-		"id":                 "entry_id",
-	}
-
-	finAliases = map[string]string{
-		"transaction date":       "transaction_date",
-		"debit account":          "gl_account_mapping",
-		"cbs debit accounts":     "gl_account_mapping",
-		"cbs debit account":      "gl_account_mapping",
-		"disbursement date":      "loan_disbursement_date",
-		"loan disbursement date": "loan_disbursement_date",
-		"disbursement_date":      "loan_disbursement_date",
-		"total payable":          "total_payable",
-		"manually reversed":      "reversed",
-		"manuallyreversed":       "reversed",
-		"manually_reversed":      "reversed",
-		"is_reversed":            "reversed",
-		"is reversed":            "reversed",
-	}
-)
-
 type ParseResult struct {
 	Rows   []models.ReconBatchRow
 	Errors []models.ValidationError
 }
 
+// Parse ingests a CSV for the given source. A nil mapping auto-detects
+// columns using the schema's built-in header candidates.
+func Parse(source models.RowSource, batchID uuid.UUID, r io.Reader, mapping *models.ColumnMapping) (*ParseResult, error) {
+	if mapping != nil && mapping.Source != source {
+		return nil, fmt.Errorf("mapping %q is for %s files, not %s", mapping.Name, mapping.Source, source)
+	}
+	switch source {
+	case models.SourceGL:
+		return parseCSV(batchID, source, r, mapping, normalizeGLRow)
+	case models.SourceFineract:
+		return parseFineract(batchID, r, mapping)
+	case models.SourceLedger:
+		return parseLedger(batchID, r, mapping)
+	default:
+		return nil, fmt.Errorf("unknown source %q", source)
+	}
+}
+
 func ParseGL(batchID uuid.UUID, r io.Reader) (*ParseResult, error) {
-	return parseCSV(batchID, models.SourceGL, r, glRequiredCols, glAliases, normalizeGLRow)
+	return Parse(models.SourceGL, batchID, r, nil)
 }
 
 func ParseFineract(batchID uuid.UUID, r io.Reader) (*ParseResult, error) {
-	result, err := parseCSV(batchID, models.SourceFineract, r, finRequiredCols, finAliases, normalizeFineractRow)
+	return Parse(models.SourceFineract, batchID, r, nil)
+}
+
+func parseFineract(batchID uuid.UUID, r io.Reader, mapping *models.ColumnMapping) (*ParseResult, error) {
+	result, err := parseCSV(batchID, models.SourceFineract, r, mapping, normalizeFineractRow)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +117,11 @@ func validateFineractLoanPayableConsistency(result *ParseResult) {
 
 type normalizeFunc func(map[string]string, int) (json.RawMessage, []models.ValidationError)
 
-func parseCSV(batchID uuid.UUID, source models.RowSource, r io.Reader, required []string, aliases map[string]string, normalize normalizeFunc) (*ParseResult, error) {
+func parseCSV(batchID uuid.UUID, source models.RowSource, r io.Reader, mapping *models.ColumnMapping, normalize normalizeFunc) (*ParseResult, error) {
+	schema, ok := SchemaFor(source)
+	if !ok {
+		return nil, fmt.Errorf("unknown source %q", source)
+	}
 	reader := csv.NewReader(r)
 	reader.LazyQuotes = true
 	reader.TrimLeadingSpace = true
@@ -138,18 +130,12 @@ func parseCSV(batchID uuid.UUID, source models.RowSource, r io.Reader, required 
 	if err != nil {
 		return nil, fmt.Errorf("read header: %w", err)
 	}
-	colIndex := buildColumnIndex(header, aliases)
-
-	var missing []string
-	for _, col := range required {
-		if _, ok := colIndex[col]; !ok {
-			missing = append(missing, col)
-		}
+	if len(header) > 0 {
+		header[0] = strings.TrimPrefix(header[0], "\uFEFF")
 	}
-	if len(missing) > 0 {
-		return &ParseResult{Errors: []models.ValidationError{{
-			Row: 0, Message: fmt.Sprintf("missing required columns: %s", strings.Join(missing, ", ")),
-		}}}, nil
+	plan, planErrs := resolveColumns(schema, header, mapping)
+	if len(planErrs) > 0 {
+		return &ParseResult{Errors: planErrs}, nil
 	}
 
 	result := &ParseResult{}
@@ -171,21 +157,14 @@ func parseCSV(batchID uuid.UUID, source models.RowSource, r io.Reader, required 
 			continue
 		}
 
-		raw := make(map[string]string)
-		for canon, idx := range colIndex {
-			if idx < len(record) {
-				raw[canon] = strings.TrimSpace(record[idx])
-			}
-		}
+		original := make(map[string]string, len(header))
 		for i, h := range header {
-			key := strings.ToLower(strings.TrimSpace(h))
-			if _, ok := raw[key]; !ok && i < len(record) {
-				raw[key] = strings.TrimSpace(record[i])
+			if i < len(record) {
+				original[strings.TrimSpace(h)] = strings.TrimSpace(record[i])
 			}
 		}
-
-		rawJSON, _ := json.Marshal(raw)
-		normalized, verrs := normalize(raw, rowNum)
+		rawJSON, _ := json.Marshal(original)
+		normalized, verrs := normalize(plan.row(record), rowNum)
 		if len(verrs) > 0 {
 			result.Errors = append(result.Errors, verrs...)
 			continue
@@ -225,25 +204,12 @@ func parseCSV(batchID uuid.UUID, source models.RowSource, r io.Reader, required 
 	return result, nil
 }
 
-func buildColumnIndex(header []string, aliases map[string]string) map[string]int {
-	index := make(map[string]int)
-	for i, h := range header {
-		key := strings.ToLower(strings.TrimSpace(h))
-		if canon, ok := aliases[key]; ok {
-			index[canon] = i
-		} else {
-			index[key] = i
-		}
-	}
-	return index
-}
-
 func normalizeGLRow(raw map[string]string, rowNum int) (json.RawMessage, []models.ValidationError) {
 	var errs []models.ValidationError
 
-	entryID := firstNonEmpty(raw["entry_id"], raw["source file"])
-	refID := firstNonEmpty(raw["reference_id"], raw["transaction ref no"])
-	accountRaw := firstNonEmpty(raw["account_code"], raw["debit account"])
+	entryID := raw["entry_id"]
+	refID := raw["reference_id"]
+	accountRaw := raw["account_code"]
 	account, accountErr := normalizeAccountCode(accountRaw)
 	if accountErr != nil {
 		errs = append(errs, models.ValidationError{Row: rowNum, Column: "account_code", Message: accountErr.Error()})
@@ -258,7 +224,7 @@ func normalizeGLRow(raw map[string]string, rowNum int) (json.RawMessage, []model
 		errs = append(errs, models.ValidationError{Row: rowNum, Column: "amount", Message: err.Error()})
 	}
 
-	postingDate, dateErr := parseDate(firstNonEmpty(raw["posting_date"], raw["transaction date"]))
+	postingDate, dateErr := parseDate(raw["posting_date"])
 	if derived, ok := glPostingDateFromRef(refID); ok {
 		// The reference embeds the true Julian posting date; prefer it over
 		// the unreliable Transaction Date column.
@@ -315,12 +281,12 @@ func normalizeFineractRow(raw map[string]string, rowNum int) (json.RawMessage, [
 		errs = append(errs, models.ValidationError{Row: rowNum, Column: "total_payable", Message: "total_payable must be >= 0"})
 	}
 
-	txDate, err := parseOptionalDate(firstNonEmpty(raw["transaction_date"], raw["transaction date"]))
+	txDate, err := parseOptionalDate(raw["transaction_date"])
 	if err != nil {
 		errs = append(errs, models.ValidationError{Row: rowNum, Column: "transaction_date", Message: err.Error()})
 	}
 
-	disbursementDate, err := parseDate(firstNonEmpty(raw["loan_disbursement_date"], raw["disbursement date"], raw["disbursement_date"]))
+	disbursementDate, err := parseDate(raw["loan_disbursement_date"])
 	if err != nil {
 		errs = append(errs, models.ValidationError{Row: rowNum, Column: "loan_disbursement_date", Message: err.Error()})
 	}
@@ -328,7 +294,7 @@ func normalizeFineractRow(raw map[string]string, rowNum int) (json.RawMessage, [
 	loanID := cleanID(raw["loan_id"])
 	clientID := cleanID(raw["client_id"])
 	txID := cleanID(raw["transaction_id"])
-	glMapRaw := firstNonEmpty(raw["gl_account_mapping"], raw["debit account"], raw["cbs debit accounts"], raw["cbs debit account"])
+	glMapRaw := raw["gl_account_mapping"]
 	glMap, glMapErr := normalizeAccountCode(glMapRaw)
 	if glMapErr != nil {
 		errs = append(errs, models.ValidationError{Row: rowNum, Column: "gl_account_mapping", Message: glMapErr.Error()})

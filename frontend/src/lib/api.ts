@@ -49,6 +49,7 @@ export type Batch = {
   fineract_file_ref?: string;
   ledger_file_ref?: string;
   connection_profile_id?: string;
+  mapping_ids?: Partial<Record<RowSource, string>>;
   error_report?: ValidationError[];
 };
 
@@ -131,12 +132,57 @@ export type AgingBucket = {
   value: number;
 };
 
+export type RuleCondition = {
+  field: string;
+  operator: string;
+  value: number;
+};
+
 export type AutomationRule = {
   id: string;
   name: string;
   issue_type: string;
+  conditions: RuleCondition[] | null;
+  action_type: string;
   requires_approval: boolean;
   enabled: boolean;
+  created_at?: string;
+};
+
+export type RuleSchema = {
+  operators: string[];
+  issues: Array<{
+    issue_type: string;
+    action_types: string[];
+    suggested_fields: string[];
+    always_requires_approval: boolean;
+  }>;
+};
+
+export type RowSource = 'GL' | 'FINERACT' | 'LEDGER';
+
+export type MappingField = {
+  key: string;
+  label: string;
+  required: boolean;
+  description?: string;
+};
+
+export type SourceSchema = {
+  source: RowSource;
+  label: string;
+  fields: MappingField[];
+};
+
+export type ColumnMapping = {
+  id: string;
+  name: string;
+  source: RowSource;
+  columns: Record<string, string[]> | null;
+  defaults: Record<string, string> | null;
+  is_default: boolean;
+  created_at?: string;
+  updated_at?: string;
 };
 
 export type ConnectionProfile = {

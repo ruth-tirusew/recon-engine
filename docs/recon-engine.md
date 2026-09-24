@@ -126,6 +126,17 @@ Built via `ConfigFromProfile(*models.ConnectionProfile)`.
 
 Excluded rows are counted in `RunResult.GLExcludedByTrnCode` and never enter matching.
 
+### Column mappings (ingestion)
+
+The engine only sees canonical fields. How CSV headers become those fields is data, not code:
+
+- `ingestion/schema.go` defines the canonical fields per source (GL, Fineract, Ledger), which are required, and the built-in header candidates used for **auto-detect**.
+- A **column mapping** (`column_mappings` table, managed on the *Mappings* page or `/api/v1/mappings`) maps each field to a CSV header and can supply a constant default value. A header left unmapped falls back to one named exactly like the field. When a mapping is used, the built-in candidates are ignored.
+- On upload, each file uses the mapping ID sent in `gl_mapping_id` / `fineract_mapping_id` / `ledger_mapping_id`. The value `auto` forces auto-detect, and omitting the field uses the source's default mapping (auto-detect if none is set). The mapping used is recorded in `recon_batches.mapping_ids`.
+- The raw row is stored with its original headers, for audit.
+
+To onboard a new export layout, create a mapping. A new *canonical field* still needs a schema entry plus normalizer support.
+
 ### Key data fields used in matching
 
 **GL (`GLTransaction`)**

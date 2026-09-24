@@ -177,6 +177,24 @@ func (s *Store) UpdateBatchFiles(ctx context.Context, id uuid.UUID, glRef, finer
 	return err
 }
 
+// SetBatchMappings merges the given source -> mapping IDs into the batch's
+// recorded mappings; a nil ID clears that source (auto-detected).
+func (s *Store) SetBatchMappings(ctx context.Context, id uuid.UUID, mappings map[models.RowSource]*uuid.UUID) error {
+	set := map[models.RowSource]uuid.UUID{}
+	clear := []string{}
+	for src, mid := range mappings {
+		if mid == nil {
+			clear = append(clear, string(src))
+		} else {
+			set[src] = *mid
+		}
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE recon_batches SET mapping_ids = (mapping_ids - $3::text[]) || $2::jsonb, updated_at = NOW() WHERE id = $1
+	`, id, set, clear)
+	return err
+}
+
 func (s *Store) UpdateBatchLedgerFile(ctx context.Context, id uuid.UUID, ledgerRef string) error {
 	_, err := s.pool.Exec(ctx, `
 		UPDATE recon_batches SET ledger_file_ref = $2, updated_at = NOW() WHERE id = $1
@@ -207,9 +225,9 @@ func (s *Store) DeleteBatchRowsBySource(ctx context.Context, batchID uuid.UUID, 
 func (s *Store) GetBatch(ctx context.Context, id uuid.UUID) (*models.ReconBatch, error) {
 	var b models.ReconBatch
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, uploaded_at, gl_file_ref, fineract_file_ref, ledger_file_ref, status, error_report, connection_profile_id, created_at, updated_at
+		SELECT id, uploaded_at, gl_file_ref, fineract_file_ref, ledger_file_ref, status, error_report, connection_profile_id, mapping_ids, created_at, updated_at
 		FROM recon_batches WHERE id = $1
-	`, id).Scan(&b.ID, &b.UploadedAt, &b.GLFileRef, &b.FineractFileRef, &b.LedgerFileRef, &b.Status, &b.ErrorReport, &b.ConnectionProfileID, &b.CreatedAt, &b.UpdatedAt)
+	`, id).Scan(&b.ID, &b.UploadedAt, &b.GLFileRef, &b.FineractFileRef, &b.LedgerFileRef, &b.Status, &b.ErrorReport, &b.ConnectionProfileID, &b.MappingIDs, &b.CreatedAt, &b.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -626,6 +644,127 @@ func (s *Store) CreateAutomationRule(ctx context.Context, r *models.AutomationRu
 		RETURNING id, created_at
 	`, r.Name, r.IssueType, r.Conditions, r.ActionType, r.RequiresApproval, r.Enabled).Scan(&r.ID, &r.CreatedAt)
 	return r, err
+}
+
+func (s *Store) GetAutomationRule(ctx context.Context, id uuid.UUID) (*models.AutomationRule, error) {
+	var r models.AutomationRule
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, name, issue_type, conditions, action_type, requires_approval, enabled, created_at
+		FROM automation_rules WHERE id = $1
+	`, id).Scan(&r.ID, &r.Name, &r.IssueType, &r.Conditions, &r.ActionType, &r.RequiresApproval, &r.Enabled, &r.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (s *Store) UpdateAutomationRule(ctx context.Context, r *models.AutomationRule) (*models.AutomationRule, error) {
+	err := s.pool.QueryRow(ctx, `
+		UPDATE automation_rules
+		SET name = $2, issue_type = $3, conditions = $4, action_type = $5, requires_approval = $6, enabled = $7
+		WHERE id = $1
+		RETURNING created_at
+	`, r.ID, r.Name, r.IssueType, r.Conditions, r.ActionType, r.RequiresApproval, r.Enabled).Scan(&r.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func (s *Store) DeleteAutomationRule(ctx context.Context, id uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM automation_rules WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
+}
+
+const columnMappingCols = `id, name, source, columns, defaults, is_default, created_at, updated_at`
+
+func scanColumnMapping(row pgx.Row) (*models.ColumnMapping, error) {
+	var m models.ColumnMapping
+	if err := row.Scan(&m.ID, &m.Name, &m.Source, &m.Columns, &m.Defaults, &m.IsDefault, &m.CreatedAt, &m.UpdatedAt); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func (s *Store) ListColumnMappings(ctx context.Context) ([]models.ColumnMapping, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+columnMappingCols+` FROM column_mappings ORDER BY source, name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.ColumnMapping{}
+	for rows.Next() {
+		m, err := scanColumnMapping(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetColumnMapping(ctx context.Context, id uuid.UUID) (*models.ColumnMapping, error) {
+	return scanColumnMapping(s.pool.QueryRow(ctx, `SELECT `+columnMappingCols+` FROM column_mappings WHERE id = $1`, id))
+}
+
+// GetDefaultColumnMapping returns the source's default mapping, or nil when
+// none is marked default.
+func (s *Store) GetDefaultColumnMapping(ctx context.Context, source models.RowSource) (*models.ColumnMapping, error) {
+	m, err := scanColumnMapping(s.pool.QueryRow(ctx, `SELECT `+columnMappingCols+` FROM column_mappings WHERE source = $1 AND is_default`, source))
+	if err == pgx.ErrNoRows {
+		return nil, nil
+	}
+	return m, err
+}
+
+// SaveColumnMapping inserts (zero ID) or updates a mapping. Marking it
+// default clears the flag on the source's other mappings in the same tx.
+func (s *Store) SaveColumnMapping(ctx context.Context, m *models.ColumnMapping) (*models.ColumnMapping, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	if m.IsDefault {
+		if _, err := tx.Exec(ctx, `UPDATE column_mappings SET is_default = false WHERE source = $1 AND id <> $2`, m.Source, m.ID); err != nil {
+			return nil, err
+		}
+	}
+	var saved *models.ColumnMapping
+	if m.ID == uuid.Nil {
+		saved, err = scanColumnMapping(tx.QueryRow(ctx, `
+			INSERT INTO column_mappings (name, source, columns, defaults, is_default)
+			VALUES ($1, $2, $3, $4, $5)
+			RETURNING `+columnMappingCols, m.Name, m.Source, m.Columns, m.Defaults, m.IsDefault))
+	} else {
+		saved, err = scanColumnMapping(tx.QueryRow(ctx, `
+			UPDATE column_mappings
+			SET name = $2, source = $3, columns = $4, defaults = $5, is_default = $6, updated_at = NOW()
+			WHERE id = $1
+			RETURNING `+columnMappingCols, m.ID, m.Name, m.Source, m.Columns, m.Defaults, m.IsDefault))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return saved, tx.Commit(ctx)
+}
+
+func (s *Store) DeleteColumnMapping(ctx context.Context, id uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM column_mappings WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
 }
 
 func (s *Store) OpenFlagsCumulative(ctx context.Context) ([]models.CumulativePosition, error) {

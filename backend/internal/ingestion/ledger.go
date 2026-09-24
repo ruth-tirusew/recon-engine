@@ -13,25 +13,12 @@ import (
 	"github.com/kifiya/recon/internal/models"
 )
 
-var (
-	ledgerRequiredCols = []string{"reference_id", "loan_id", "debit_account", "amount", "type", "created_at"}
-	ledgerOptionalCols = []string{"ledger_row_id", "successful"}
-
-	ledgerAliases = map[string]string{
-		"_id":          "ledger_row_id",
-		"referenceid":  "reference_id",
-		"loanid":       "internal_loan_id",
-		"loan_id":      "loan_id",
-		"debitaccount": "debit_account",
-		"creditaccount": "credit_account",
-		"customerid":   "customer_id",
-		"createdat":    "created_at",
-		"failreason":   "fail_reason",
-	}
-)
-
 func ParseLedger(batchID uuid.UUID, r io.Reader) (*ParseResult, error) {
-	portionResult, err := parseCSV(batchID, models.SourceLedger, r, ledgerRequiredCols, ledgerAliases, normalizeLedgerPortionRow)
+	return Parse(models.SourceLedger, batchID, r, nil)
+}
+
+func parseLedger(batchID uuid.UUID, r io.Reader, mapping *models.ColumnMapping) (*ParseResult, error) {
+	portionResult, err := parseCSV(batchID, models.SourceLedger, r, mapping, normalizeLedgerPortionRow)
 	if err != nil {
 		return nil, err
 	}
@@ -64,13 +51,13 @@ func normalizeLedgerPortionRow(raw map[string]string, rowNum int) (json.RawMessa
 
 	referenceID := strings.TrimSpace(raw["reference_id"])
 	loanID := cleanID(raw["loan_id"])
-	debitAccountRaw := firstNonEmpty(raw["debit_account"], raw["debitaccount"])
+	debitAccountRaw := raw["debit_account"]
 	debitAccount, debitErr := normalizeAccountCode(debitAccountRaw)
 	if debitErr != nil {
 		errs = append(errs, models.ValidationError{Row: rowNum, Column: "debit_account", Message: debitErr.Error()})
 	}
 	portionType := strings.ToUpper(strings.TrimSpace(raw["type"]))
-	ledgerRowID := firstNonEmpty(raw["ledger_row_id"], raw["_id"])
+	ledgerRowID := raw["ledger_row_id"]
 
 	if referenceID == "" || loanID == "" || debitAccount == "" || portionType == "" {
 		errs = append(errs, models.ValidationError{Row: rowNum, Message: "reference_id, loan_id, debit_account, and type are required"})

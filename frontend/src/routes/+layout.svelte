@@ -9,12 +9,14 @@
   import Settings2 from '@lucide/svelte/icons/settings-2';
   import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
   import GitCompareArrows from '@lucide/svelte/icons/git-compare-arrows';
+  import Columns3 from '@lucide/svelte/icons/columns-3';
 
   const nav = [
     { href: '/', label: 'Dashboard', icon: LayoutDashboard },
     { href: '/upload', label: 'Upload', icon: Upload },
     { href: '/batches', label: 'Batches', icon: Layers },
     { href: '/position', label: 'Position', icon: LineChart },
+    { href: '/mappings', label: 'Mappings', icon: Columns3 },
     { href: '/rules', label: 'Rules', icon: Settings2 },
     { href: '/settings', label: 'Config', icon: SlidersHorizontal }
   ];

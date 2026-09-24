@@ -38,6 +38,9 @@ func main() {
 	if err := server.InitDefaultRules(ctx); err != nil {
 		log.Printf("warn: init default rules: %v", err)
 	}
+	if err := server.InitDefaultMappings(ctx); err != nil {
+		log.Printf("warn: init default mappings: %v", err)
+	}
 
 	srv := &http.Server{
 		Addr:         ":" + cfg.Port,

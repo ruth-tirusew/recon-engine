@@ -261,8 +261,11 @@ type ReconBatch struct {
 	Status              BatchStatus     `json:"status"`
 	ErrorReport         json.RawMessage `json:"error_report,omitempty"`
 	ConnectionProfileID *uuid.UUID      `json:"connection_profile_id,omitempty"`
-	CreatedAt           time.Time       `json:"created_at"`
-	UpdatedAt           time.Time       `json:"updated_at"`
+	// MappingIDs records the column mapping used per source (keyed by
+	// RowSource); absent sources were auto-detected.
+	MappingIDs map[RowSource]uuid.UUID `json:"mapping_ids,omitempty"`
+	CreatedAt  time.Time               `json:"created_at"`
+	UpdatedAt  time.Time               `json:"updated_at"`
 }
 
 type ReconBatchRow struct {
@@ -445,4 +448,41 @@ type CumulativePosition struct {
 	OpenCount int     `json:"open_count"`
 	OpenValue float64 `json:"open_value"`
 	OldestDays int    `json:"oldest_days"`
+}
+
+// ColumnMapping tells the ingestion parser which CSV header feeds each
+// canonical field for a source, so new export formats can be onboarded from
+// the UI instead of by adding parser aliases.
+type ColumnMapping struct {
+	ID     uuid.UUID `json:"id"`
+	Name   string    `json:"name"`
+	Source RowSource `json:"source"`
+	// Columns maps canonical field -> CSV header alternatives (matched
+	// case-insensitively; per row the first non-empty cell wins). Unmapped
+	// fields fall back to a header named exactly like the field.
+	Columns map[string]HeaderList `json:"columns"`
+	// Defaults supplies a constant value for a field when its cell is empty
+	// or the file has no column for it.
+	Defaults  map[string]string `json:"defaults"`
+	IsDefault bool              `json:"is_default"`
+	CreatedAt time.Time         `json:"created_at"`
+	UpdatedAt time.Time         `json:"updated_at"`
+}
+
+// HeaderList is an ordered list of alternative CSV headers for one field. It
+// also decodes from a single JSON string.
+type HeaderList []string
+
+func (h *HeaderList) UnmarshalJSON(b []byte) error {
+	var one string
+	if err := json.Unmarshal(b, &one); err == nil {
+		*h = HeaderList{one}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(b, &many); err != nil {
+		return err
+	}
+	*h = many
+	return nil
 }
